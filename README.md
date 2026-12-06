@@ -5,7 +5,8 @@ Kenyan businesses. Phase 1 provides the domain layer for transactions from
 mobile money, bank statements, and business records. Phase 2 adds streaming
 CSV ingestion, exact normalization, duplicate and conflict handling, and
 per-source reporting. Phase 3 adds durable SQLite imports, persistent
-duplicate and conflict detection, and crash-safe retries.
+duplicate and conflict detection, and crash-safe retries. Phase 4 adds
+read-only, globally optimal one-to-one matching across two configured feeds.
 
 ## Installation
 
@@ -49,6 +50,14 @@ transaction semantics, inspection queries, recovery and benchmark results.
 ```sh
 python benchmarks/persistence.py
 ```
+
+## One-to-one reconciliation
+
+Use `reconcileke.reconciliation.reconcile` to match posted transactions
+across two explicitly configured sources. The engine returns an exact
+integer objective, candidate evidence, and ambiguity information for the
+selected optimum. The [reconciliation guide](docs/reconciliation.md) covers
+policy, limits, algorithm, and reproducible benchmarks.
 
 ## Financial rules
 
@@ -151,6 +160,6 @@ pair of immutable records without I/O.
 Standalone CSV ingestion uses an in-memory index for one input stream.
 Durable imports use SQLite to track source identities and variants across
 batches. Callers supply the source namespaces and upstream reference
-uniqueness. Cross-source matching, exchange rates, and status transition
-policies are future work.
+uniqueness. Reconciliation operates on a caller-provided snapshot in memory. Exchange
+rates and status transition policies are outside the current scope.
 The package is distributed under the [MIT License](LICENSE).
