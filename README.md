@@ -64,6 +64,14 @@ against the SQLite ledger and record ambiguity for review. The
 [persistence guide](docs/persistence.md#durable-one-to-one-reconciliation)
 covers snapshot validation, concurrent workers, retries and run inspection.
 
+## Split-payment reconciliation
+
+Use `reconcileke.reconciliation.split.reconcile_splits` to find exact
+one-to-many, many-to-one and one-to-one settlements in the same read-only
+plan. It maximizes settled value per currency and reports ambiguity across all
+optimal assignments. See the [split-settlement guide](docs/split-reconciliation.md)
+for usage, processing limits and verification.
+
 ## Financial rules
 
 | Currency | Fractional places |
