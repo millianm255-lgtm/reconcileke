@@ -23,9 +23,15 @@ from ..money import Currency, Money
 from ..transactions import (
     Transaction, TransactionDirection, TransactionFingerprint, TransactionSource, TransactionStatus,
 )
+from ..reconciliation import ReconciliationLimits, ReconciliationPolicy
+from . import _reconciliation
+from ._reconciliation import OperationConflict, ReconciliationReceipt, StaleReconciliation
 from .schema import SchemaError, migrate
 
-__all__ = ["DatabaseBusy", "ImportResult", "Repository", "SchemaError", "StoredTransaction"]
+__all__ = [
+    "DatabaseBusy", "ImportResult", "OperationConflict", "ReconciliationReceipt",
+    "Repository", "SchemaError", "StaleReconciliation", "StoredTransaction",
+]
 
 _BUILTIN_ADAPTERS = (CanonicalAdapter, BankAdapter, MPesaAdapter)
 
@@ -105,7 +111,7 @@ def _decimal(units, currency):
     return Decimal(f"{units}e-{currency.minor_units}")
 
 
-def _stored(row):
+def _verified_transaction(row):
     currency = Currency(row["currency"])
     transaction = Transaction(
         TransactionSource(row["source"]), row["reference"],
@@ -113,9 +119,14 @@ def _stored(row):
         datetime.fromisoformat(row["occurred_at"]),
         TransactionDirection(row["direction"]), TransactionStatus(row["status"]),
     )
-    fingerprint = TransactionFingerprint(row["fingerprint_version"], row["fingerprint_digest"])
-    if fingerprint != transaction.fingerprint:
+    fingerprint = transaction.fingerprint
+    if (fingerprint.version, fingerprint.digest) != (row["fingerprint_version"], row["fingerprint_digest"]):
         raise SchemaError(f"Fingerprint mismatch for variant {row['id']}")
+    return transaction, fingerprint
+
+
+def _stored(row):
+    transaction, fingerprint = _verified_transaction(row)
     return StoredTransaction(
         row["id"], transaction, fingerprint, row["batch_id"],
         Location(row["record_number"], row["start_line"], row["end_line"]), row["accepted_id"],
@@ -155,6 +166,41 @@ class Repository:
 
     def close(self):
         self._db.close()
+
+    def reconcile(
+        self, operation_id: str, policy: ReconciliationPolicy, *,
+        limits: ReconciliationLimits = ReconciliationLimits(),
+        fault: Callable[[str], None] | None = None,
+    ) -> ReconciliationReceipt:
+        """Confirm forced matches and record ambiguity for the current eligible inputs."""
+        with _translate_locks():
+            return _reconciliation.execute(
+                self._db, _verified_transaction, operation_id, policy, limits,
+                fault if fault is not None else _reconciliation._checkpoint,
+            )
+
+    def reconciliation_details(self, operation_id: str) -> dict | None:
+        """Inspect one committed run, including confirmed pairs, ambiguity and audit."""
+        db = self._db
+        with _translate_locks(), _reconciliation._transaction(db, "BEGIN"):
+            run = db.execute(
+                """SELECT id, operation_id, configuration, snapshot_digest, snapshot_ids, snapshot_size,
+                       objective_score, objective_count, confirmed_count, ambiguous_count, created_at
+                FROM reconciliation_runs WHERE operation_id = ?""", (operation_id,),
+            ).fetchone()
+            if run is None:
+                return None
+            details = dict(run)
+            for key, table, order in (
+                ("assignments", "reconciliation_assignments", "id"),
+                ("ambiguity", "reconciliation_ambiguity", "transaction_id"),
+                ("alternatives", "reconciliation_alternatives", "left_id, right_id"),
+                ("audit", "reconciliation_audit", "event DESC"),
+            ):
+                details[key] = [dict(row) for row in db.execute(
+                    f"SELECT * FROM {table} WHERE run_id = ? ORDER BY {order}", (run["id"],),
+                )]
+            return details
 
     def import_csv(
         self, stream: BinaryIO, adapter: Adapter, *, namespace: str,
@@ -403,6 +449,7 @@ class Repository:
                 """).fetchone()
                 if invalid is not None:
                     raise SchemaError(f"Inconsistent import batch {invalid[0]}")
+                _reconciliation.verify(db, SchemaError)
                 orphan = db.execute("""
                     SELECT id FROM source_identities i WHERE NOT EXISTS (
                         SELECT 1 FROM financial_transactions WHERE identity_id = i.id

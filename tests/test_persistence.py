@@ -338,7 +338,9 @@ def test_atomic_failed_migration_and_preservation(database, monkeypatch):
     with pytest.raises(sqlite3.OperationalError):
         Repository(database)
     with sqlite3.connect(database) as db:
-        assert db.execute("SELECT version FROM schema_history").fetchall() == [(1,)]
+        assert db.execute("SELECT version FROM schema_history ORDER BY version").fetchall() == [
+            (version,) for version in range(1, len(migrations) + 1)
+        ]
         assert not db.execute("SELECT name FROM sqlite_schema WHERE name = 'new_feature'").fetchall()
     applied = schema.Migration((addition,), {"new_feature": addition})
     monkeypatch.setattr(schema, "MIGRATIONS", (*migrations, applied))
@@ -347,7 +349,9 @@ def test_atomic_failed_migration_and_preservation(database, monkeypatch):
             assert repo.transactions()[0].transaction.reference == "A"
             repo.verify_integrity()
     with sqlite3.connect(database) as db:
-        assert db.execute("SELECT version FROM schema_history ORDER BY version").fetchall() == [(1,), (2,)]
+        assert db.execute("SELECT version FROM schema_history ORDER BY version").fetchall() == [
+            (version,) for version in range(1, len(migrations) + 2)
+        ]
 
 
 def test_unversioned_database_is_refused(database):

@@ -272,3 +272,171 @@ It has batch-level statistics, no per-source materialized balances, and
 no workflow for resolving or superseding conflicts. Cross-source matching,
 settlement reconciliation and status-transition policies remain outside
 Phase 3.
+
+## Durable one-to-one reconciliation
+
+Use `Repository.reconcile(operation_id, policy, limits=...)` with the same
+`ReconciliationPolicy` used by the read-only matcher. Choose a unique operation
+ID for each intended run and keep it across retries. The receipt contains the run
+ID, whether it was replayed, the input digest and size, the mathematical
+objective, and the confirmed and ambiguous counts. Use
+`Repository.reconciliation_details(operation_id)` to inspect the stored
+configuration, snapshot, assignments, ambiguity and audit. It returns `None`
+when the operation has no committed run. Score fields in SQLite and details are
+decimal integer strings to preserve values beyond SQLite's signed integer range.
+Receipt scores are Python integers.
+
+### Assignment and evidence
+
+The input consists of **all accepted, posted variants from completed imports**
+for the policy's two ordered sources, minus variants already reserved by any
+reconciliation. Configuration includes the matcher version, direction rule,
+timestamp tolerance in integer microseconds, and computation limits. The
+repository captures the settings at entry and uses those values for both
+the computation and canonical JSON operation identity. Financial identity is the existing
+(source, reference) identity, represented in assignments by the ID of its
+accepted variant. The operation ID belongs to the database and is independent
+of the financial identities.
+
+The matcher still maximizes (total score, match count) lexicographically over
+the full input. A run's intended financial assignment is the intersection of
+all mathematical optima. It atomically confirms every pair in that
+intersection. It retains every possible non-forced pair, its score, its
+membership in the engine's representative optimum, and whether each ambiguous
+transaction can be left unmatched in an optimum. This preserves forced pairs
+even when the same run also contains a tie. The representative's non-forced
+pairs are evidence only. Ambiguous and unmatched transactions remain available
+for future runs. Reconciliation writes no financial or import provenance rows.
+
+Removing the forced pairs alone preserves every residual optimum. Each
+original optimum contains those same pairs, and any residual matching can
+be extended by adding them back with the same objective contribution.
+Running the same policy with a fresh ID on that residual input cannot turn
+a tie into a confirmation. Another feed pair can consume one of the
+alternatives, new inputs can change the optimum, and a different policy can
+change both eligibility and ranking. Confirmations in those cases apply to
+the new eligible graph and policy. Historical ambiguity remains visible on
+the earlier run. This is a pairwise, order-dependent ledger workflow when
+feed pairs overlap. It does not solve one joint optimization across feeds
+or treat an old ambiguity record as a permanent hold.
+
+A run with no confirmations, including one with no inputs, still records a
+successful operation, its objective and input provenance, any ambiguity, and
+both audit events. Such a run reserves no transactions. Use a new operation ID
+to evaluate a later ledger state after a successful empty or ambiguous run.
+
+### Consistency boundary
+
+1. An SQLite read transaction looks up the operation and reads its eligible
+   input in accepted-variant ID order. It releases the read snapshot before
+   decoding or solving. The run stores that ordered ID list and a version-1
+   SHA-256 digest over the serialized input rows, including import provenance.
+2. The existing engine computes the full optimum and classifies edges outside
+   any database transaction. Evidence and assignment rows are prepared here.
+3. `BEGIN IMMEDIATE` acquires the writer slot. A second operation lookup
+   handles competing submissions before checking staleness. The repository
+   then re-reads the eligible input and compares the ordered rows exactly,
+   including their financial fields. The stored digest is for provenance.
+4. The run, start event, assignments, both reservations per assignment,
+   ambiguity evidence and terminal event are written in the same transaction.
+   SQLite WAL with `synchronous=FULL` publishes all of them together. Readers
+   can continue inspecting the preceding committed snapshot during the write.
+
+Exact input equality detects candidate additions, disappearance through
+cross-feed reservations, and changes to any eligible variant. A new posted
+row in either scoped feed can require recomputation even if it turns out to
+have no candidate edge. Imports outside the two sources and additions that
+leave the eligible input unchanged can commit during computation. A plan
+that is still individually feasible but has lost its global optimality, or
+whose once-forced assignments have become ambiguous, fails validation.
+
+A global revision would allow constant-time validation but invalidate a
+plan on unrelated changes. Feed revisions could avoid much of that
+contention, at the cost of keeping revision triggers or counters correct for
+every eligibility and participation change, including changes from other
+feed pairs. Versioning only selected transactions misses phantom candidates.
+A fingerprint of actual candidate edges could be more selective but requires
+rebuilding that graph under the writer lock, or maintaining an additional
+change-tracking protocol. The exact eligible-input comparison follows a
+single query definition for acquisition and validation. The writer lock
+covers the input re-read, ordering and comparison, then the atomic write.
+
+### Database constraints and retries
+
+Migration 2 preserves the version-1 ledger and import tables. New tables use
+foreign keys to the original variants and to the run. A participation table
+has a **single primary key on transaction ID** across both sides. Deferred
+foreign keys require each assignment to own both reservations at commit. The
+reservation trigger requires that the transaction is an endpoint, accepted,
+posted and from a completed import. Run records require both audit events
+through deferred foreign keys. The terminal event requires the start event
+and checks the stored assignment, ambiguity and representative-optimum
+counts before sealing the run. Reconciliation records are append-only.
+Eligibility guards block SQL updates and replacements that would turn a
+reserved variant into a non-posted or conflicting variant or leave it linked
+to an ineligible import batch. Repository connections enable foreign keys.
+The repository transaction enforces policy eligibility, exact scores,
+mathematical optimality, snapshot provenance and the completeness of the
+solver output. A SQL writer with the ability to fabricate a whole run or
+change schema and connection settings is outside these guarantees.
+
+| Situation | Outcome |
+| --- | --- |
+| Successful operation retried with identical parameters | Replay the original receipt without calculating a new plan or reserving more transactions. |
+| Interrupted operation before commit | No run, audit or reservations survive. The same ID takes a fresh snapshot on retry. |
+| Committed ID reused with different policy or limits | Raise `OperationConflict`, with no writes. |
+| Inputs change before validation | Raise `StaleReconciliation`. The discarded plan leaves no run or audit. Submit the operation again to compute from a fresh snapshot. |
+| Two concurrent submissions use the same ID | The committed operation wins. The other submission replays it for identical parameters or reports `OperationConflict` for different parameters. |
+| Commit succeeds before acknowledgement | Retry the same ID to recover the original receipt. |
+| The database writer slot is unavailable within its wait policy | Raise `DatabaseBusy`. The same ID is safe to retry. |
+
+An operation ID is bound only on successful commit. Stale plans and failures
+before commit leave the ID unbound. The audit records successful runs,
+including empty runs. Rejected or interrupted attempts surface to the caller.
+There is no reservation release, manual confirmation, or reversal API.
+
+### Durable reconciliation benchmark
+
+Run `python benchmarks/durable_reconciliation.py` from an environment with
+the package installed. It creates fresh file-backed databases using synthetic
+CSV and reports median phase times. The figures below are milliseconds from
+five runs per case on an Intel Core i5-8365U with Python 3.12.3 and SQLite
+3.45.1. Import and connection setup are excluded. Sparse feeds produce one
+candidate per pair. The clustered feeds have 100 groups of 10 pairs with
+7,900 candidate edges in total. The persistence phase includes the durable
+commit.
+
+| Feed shape | Snapshot | Decode and hash | Match | Prepare output | Lock and lookup | Validate | Persist | Replay |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 sparse pairs | 10.886 | 116.574 | 42.831 | 2.146 | 0.105 | 14.312 | 43.661 | 0.154 |
+| 10,000 sparse pairs | 127.787 | 1,278.313 | 548.002 | 25.597 | 0.134 | 167.587 | 392.297 | 0.175 |
+| 1,000 clustered pairs | 10.958 | 118.005 | 93.703 | 2.121 | 0.096 | 13.497 | 41.284 | 0.179 |
+| 1,000 sparse pairs, contended winner | 235.371 | 123.346 | 45.610 | 2.404 | 0.214 | 16.631 | 48.350 | 0.176 |
+
+The contended case releases two independent connections from a barrier
+after both have computed the same assignment under different operation
+IDs. The losing worker took 79.503 ms median to acquire the lock and check
+the operation ID, and 81.744 ms in total to return a stale result. These
+times include SQLite busy waiting and local scheduling. The winner's
+snapshot time also reflects two Python threads doing work concurrently.
+
+Row reconstruction and fingerprint verification are part of preparation
+outside the writer lock. In one separately profiled 10,000-pair run, the
+20,000 row reconstructions took 1.343 seconds cumulatively, including
+0.520 seconds for recomputing transaction fingerprints. Profiling adds
+overhead and those figures are separate from the medians above. The other main costs were
+matching and writing one assignment plus two reservations per pair.
+An experimental index on the reservation's assignment ID took 419.838 ms
+median for persistence on that workload versus 392.297 ms in the measured
+configuration. The final schema omits that secondary index. Validation
+still reads the full scoped input, so a busy pair with many eligible rows
+can hold the writer slot for a measurable period even before its inserts.
+
+A later paired preparation benchmark reused the same 20,000 synthetic
+transaction rows and alternated the old and new decoding paths for nine
+trials each. Median preparation fell from 1,334.04 ms to 1,189.36 ms
+(10.8%). Reconciliation now compares the recomputed fingerprint directly
+with the stored version and digest and skips constructing the provenance
+wrapper used by inspection. The benchmark verified identical decoded
+transactions, identities and snapshot digest. Fingerprints are still
+recomputed for every input, and reconciliation aborts on a mismatch.

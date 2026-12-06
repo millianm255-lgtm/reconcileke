@@ -3,6 +3,8 @@
 import sqlite3
 from dataclasses import dataclass
 
+from ._reconciliation_schema import OBJECTS as V2_OBJECTS
+
 
 class SchemaError(RuntimeError):
     """The database schema is unsupported or inconsistent."""
@@ -130,7 +132,10 @@ V1_OBJECTS = {
         BEGIN SELECT RAISE(ABORT, 'audit events are append-only'); END""",
 }
 
-MIGRATIONS = (Migration(tuple(V1_OBJECTS.values()), V1_OBJECTS),)
+MIGRATIONS = (
+    Migration(tuple(V1_OBJECTS.values()), V1_OBJECTS),
+    Migration(tuple(V2_OBJECTS.values()), V2_OBJECTS),
+)
 
 
 def _schema(db):

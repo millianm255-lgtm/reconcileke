@@ -59,6 +59,11 @@ integer objective, candidate evidence, and ambiguity information for the
 selected optimum. The [reconciliation guide](docs/reconciliation.md) covers
 policy, limits, algorithm, and reproducible benchmarks.
 
+Use `Repository.reconcile(operation_id, policy)` to confirm forced matches
+against the SQLite ledger and record ambiguity for review. The
+[persistence guide](docs/persistence.md#durable-one-to-one-reconciliation)
+covers snapshot validation, concurrent workers, retries and run inspection.
+
 ## Financial rules
 
 | Currency | Fractional places |
