@@ -1,2 +1,126 @@
-# reconcileke
-Open-source financial transaction reconciliation engine for mobile money, bank statements and business records
+# ReconcileKE
+
+ReconcileKE is an open-source financial transaction reconciliation engine for
+Kenyan businesses. Phase 1 provides the domain layer for transactions from
+mobile money, bank statements, and business records.
+
+## Installation
+
+Use Python 3.11 or newer. From the repository root, run the following in a
+POSIX shell.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e .
+```
+
+Install the test extra and run the local suite with synthetic financial records.
+
+```sh
+python -m pip install -e '.[test]'
+python -m pytest
+```
+
+## Financial rules
+
+| Currency | Fractional places |
+| --- | ---: |
+| KES, USD, EUR, GBP, TZS | 2 |
+| UGX | 0 |
+
+The supported scales follow the
+[ISO 4217 currency reference maintained by SIX](https://www.six-group.com/en/products-services/financial-information/data-standards.html).
+
+- Pass a `Decimal`, an integer in major units, or a string in Python's
+  `Decimal` syntax. For example, `Money(125, "KES")` represents KES 125.00.
+  Floats, booleans, malformed numbers, NaN, and infinity raise
+  `InvalidMonetaryValueError`.
+- Amounts use a fixed currency scale. Extra trailing zeroes are accepted,
+  signed zero is canonicalized, and any fractional precision that would
+  require rounding is rejected. The magnitude is limited to `10**38 - 1`
+  minor units, including results of addition or subtraction. The fixed scale
+  and bounded precision make arithmetic and serialization predictable across
+  caller decimal contexts.
+- Currency codes are case-sensitive. Unsupported codes raise
+  `UnsupportedCurrencyError`. Addition and subtraction across currencies
+  raise `CurrencyMismatchError`.
+- Money may be signed for arithmetic. A transaction requires a strictly
+  positive Money amount and an explicit inflow or outflow direction relative
+  to the account represented by the source.
+- Transaction timestamps must have a UTC offset and are stored in UTC at
+  Python's microsecond resolution. Invalid transaction fields raise
+  `InvalidTransactionError`.
+- A source identifier must be 1–64 ASCII characters. It starts with a letter
+  or digit and may subsequently contain letters, digits, dots, underscores,
+  colons, and hyphens. Choose a stable namespace for the account or feed within
+  which the upstream reference is unique.
+- A reference must contain 1–128 printable characters and have no leading or
+  trailing whitespace. Identifiers and references preserve case and spelling,
+  including the original Unicode representation of references.
+
+## Identity and duplicate classification
+
+Fingerprint version 1 hashes compact JSON with SHA-256. The keys are
+`amount`, `currency`, `direction`, `occurred_at`, `reference`, `source`,
+and `version`. JSON keys are sorted, non-ASCII text is escaped, and the
+result is encoded as UTF-8. Amounts are fixed-scale decimal strings and UTC
+timestamps use ISO 8601 with six fractional digits and the `+00:00` offset.
+The display form is `v1:<lowercase hex digest>`. Persist the version
+alongside the digest so future format revisions can coexist.
+
+Status is excluded from the fingerprint so a status update preserves
+identity. Duplicate classification compares full records so status changes
+still surface for review.
+
+| Pair of records | Classification |
+| --- | --- |
+| Same source and reference, all fields equal after normalization | `EXACT_DUPLICATE` |
+| Same source and reference, any field differs | `CONFLICT` |
+| Different source or reference | `DISTINCT` |
+
+The classifier returns a result without mutating or discarding records.
+Callers can preserve both sides of a conflict for review and use
+`ConflictingIdentityError` when their workflow needs to stop on a conflict.
+
+## Example
+
+```python
+from dataclasses import replace
+from datetime import datetime
+
+from reconcileke import (
+    DuplicateClassification,
+    Money,
+    Transaction,
+    TransactionDirection,
+    TransactionSource,
+    TransactionStatus,
+    classify_duplicate,
+)
+
+payment = Transaction(
+    source=TransactionSource("synthetic.wallet-1"),
+    reference="SYN-001",
+    amount=Money("125.00", "KES"),
+    occurred_at=datetime.fromisoformat("2026-01-02T12:00:00+03:00"),
+    direction=TransactionDirection.INFLOW,
+    status=TransactionStatus.POSTED,
+)
+
+different_amount = replace(payment, amount=Money("126.00", "KES"))
+assert classify_duplicate(payment, different_amount) is DuplicateClassification.CONFLICT
+print(payment.fingerprint)
+```
+
+## Architectural boundaries and limitations
+
+The package in `src/reconcileke` uses only the Python standard library at
+runtime. Money handles currency validation and arithmetic. Transaction models
+validate and normalize identity inputs. Duplicate classification compares a
+pair of immutable records without I/O.
+
+Feed parsing, persistence, bulk duplicate indexing, cross-source matching,
+exchange rates, and status transition policies are future work. Source
+namespaces and upstream reference uniqueness are supplied by the caller.
+The package is distributed under the [MIT License](LICENSE).
