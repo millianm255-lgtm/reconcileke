@@ -115,6 +115,7 @@ class Ingestion(Iterator[Record]):
             if type(limit) is not int or limit < 1:
                 raise ValueError("CSV limits must be positive integers")
         self.adapter = adapter
+        self._classifier = None  # The persistence layer owns classification and statistics when set.
         self.columns = dict(adapter.columns)
         if column_mapping:
             if column_mapping.keys() - self.columns.keys():
@@ -190,12 +191,16 @@ class Ingestion(Iterator[Record]):
                 error = IngestionError(location, field_name, exc.code, str(exc))
                 record = Record(location, Outcome.REJECTED, error=error)
             else:
-                record = self._classify(identities, conflicts, location, transaction)
-            source_key = source.identifier if source is not None else None
-            if source_key not in self.report.by_source:
-                self.report.by_source[source_key] = Statistics()
-            self.report.by_source[source_key]._count(record)
-            self.report._count(record)
+                if self._classifier is None:
+                    record = self._classify(identities, conflicts, location, transaction)
+                else:
+                    record = self._classifier(location, transaction)
+            if self._classifier is None:
+                source_key = source.identifier if source is not None else None
+                if source_key not in self.report.by_source:
+                    self.report.by_source[source_key] = Statistics()
+                self.report.by_source[source_key]._count(record)
+                self.report._count(record)
             yield record
             if record.outcome is Outcome.REJECTED and self.mode is Mode.STRICT:
                 return

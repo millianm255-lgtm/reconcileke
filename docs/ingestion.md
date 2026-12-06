@@ -230,6 +230,7 @@ generation, and ingestion. The benchmark supports Linux and macOS. Use
 `--records` to increase the count. The test suite uses no timing thresholds.
 
 The adapters support the stated schemas and do not infer delimiter, numeric
-locale, date format, timezone, status, or source identity. There is no
-persistent duplicate index, cross-source matching, balance reconciliation,
-status-transition policy, or exchange-rate conversion.
+locale, date format, timezone, status, or source identity. Use the
+[SQLite repository](persistence.md) for duplicate detection across imports.
+Cross-source matching, balance reconciliation, status-transition policies,
+and exchange-rate conversion are outside the ingestion engine.

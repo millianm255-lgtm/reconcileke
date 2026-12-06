@@ -4,7 +4,8 @@ ReconcileKE is an open-source financial transaction reconciliation engine for
 Kenyan businesses. Phase 1 provides the domain layer for transactions from
 mobile money, bank statements, and business records. Phase 2 adds streaming
 CSV ingestion, exact normalization, duplicate and conflict handling, and
-per-source reporting.
+per-source reporting. Phase 3 adds durable SQLite imports, persistent
+duplicate and conflict detection, and crash-safe retries.
 
 ## Installation
 
@@ -35,6 +36,18 @@ Run the reproducible 100,000-row benchmark after installation.
 
 ```sh
 python benchmarks/ingestion.py
+```
+
+## Durable SQLite imports
+
+Use `reconcileke.persistence.Repository` to import CSV into a local SQLite
+database with atomic batches and exact monetary storage. Replaying an
+identical import returns the existing batch. Use the
+[persistence guide](docs/persistence.md) for a runnable synthetic example,
+transaction semantics, inspection queries, recovery and benchmark results.
+
+```sh
+python benchmarks/persistence.py
 ```
 
 ## Financial rules
@@ -135,8 +148,9 @@ runtime. Money handles currency validation and arithmetic. Transaction models
 validate and normalize identity inputs. Duplicate classification compares a
 pair of immutable records without I/O.
 
-CSV ingestion uses an in-memory duplicate index for one input stream.
-Persistence, cross-source matching, exchange rates, and status transition
-policies are future work. Source
-namespaces and upstream reference uniqueness are supplied by the caller.
+Standalone CSV ingestion uses an in-memory index for one input stream.
+Durable imports use SQLite to track source identities and variants across
+batches. Callers supply the source namespaces and upstream reference
+uniqueness. Cross-source matching, exchange rates, and status transition
+policies are future work.
 The package is distributed under the [MIT License](LICENSE).
