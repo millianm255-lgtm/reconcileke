@@ -11,7 +11,7 @@ from threading import Barrier, Event
 import pytest
 
 from reconcileke import TransactionSource
-from reconcileke.ingestion import BankAdapter, CanonicalAdapter, Mode, Normalization
+from reconcileke.ingestion import BankAdapter, CanonicalAdapter, Mode, MPesaAdapter, Normalization
 from reconcileke.persistence import DatabaseBusy, Repository, SchemaError
 from reconcileke.persistence import schema
 
@@ -419,3 +419,60 @@ def test_inconsistent_terminal_accounting_detected(database):
     with Repository(database) as repo:
         with pytest.raises(SchemaError, match="Inconsistent import batch"):
             repo.verify_integrity()
+
+
+def test_import_uses_captured_normalization_for_replay(database):
+    original = Normalization(UTC, "%Y-%m-%d", thousands_separator=",")
+    changed = Normalization(UTC, "%Y-%m-%d", decimal_separator=",")
+    adapter = CanonicalAdapter(original)
+    data = HEADER + row(amount='"1,000"')
+
+    class ChangingStream(BytesIO):
+        def read(self, size):
+            adapter.normalization = changed
+            return super().read(size)
+
+    with Repository(database) as repo:
+        first = repo.import_csv(ChangingStream(data), adapter, namespace="feed")
+        replay = repo.import_csv(BytesIO(data), CanonicalAdapter(original), namespace="feed")
+        assert replay.replayed and replay.batch_id == first.batch_id
+        assert repo.totals("KES")["inflow"] == Decimal("1000.00")
+        reinterpreted = repo.import_csv(BytesIO(data), adapter, namespace="feed")
+        assert not reinterpreted.replayed and reinterpreted.conflicts == 1
+        assert repo.conflicts()[0].transaction.amount.amount == Decimal("1.00")
+        repo.verify_integrity()
+
+
+@pytest.mark.parametrize("adapter_class", [BankAdapter, MPesaAdapter])
+def test_import_uses_captured_source_across_rows(database, adapter_class):
+    source = TransactionSource("bank.one")
+    adapter = adapter_class(NORMAL, source)
+    header = ",".join(adapter.columns.values()).encode() + b"\n"
+    data = header + b"A,2026-01-01,,12,KES,posted\n" * 2
+
+    def change_source(stage):
+        if stage == "transaction_inserted":
+            adapter.default_source = TransactionSource("bank.two")
+
+    def interrupt(stage):
+        change_source(stage)
+        if stage == "before_commit":
+            raise RuntimeError("interrupt before commit")
+
+    with Repository(database) as repo:
+        with pytest.raises(RuntimeError, match="interrupt before commit"):
+            repo.import_csv(BytesIO(data), adapter, namespace="feed", fault=interrupt)
+        assert repo.imports() == repo.transactions() == repo.audit() == []
+
+        adapter.default_source = source
+        first = repo.import_csv(BytesIO(data), adapter, namespace="feed", fault=change_source)
+        assert (first.accepted, first.duplicates) == (1, 1)
+        assert repo.totals("KES")["inflow"] == Decimal("12.00")
+        assert [item.transaction.source for item in repo.transactions()] == [source]
+
+        replay = repo.import_csv(BytesIO(data), adapter_class(NORMAL, source), namespace="feed")
+        assert replay.replayed and replay.batch_id == first.batch_id
+        retry = repo.import_csv(BytesIO(data), adapter, namespace="feed")
+        assert (retry.replayed, retry.accepted, retry.duplicates) == (False, 1, 1)
+        assert repo.totals("KES")["inflow"] == Decimal("24.00")
+        repo.verify_integrity()

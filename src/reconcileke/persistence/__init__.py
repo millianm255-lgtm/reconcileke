@@ -7,6 +7,7 @@ import sqlite3
 from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -25,6 +26,8 @@ from ..transactions import (
 from .schema import SchemaError, migrate
 
 __all__ = ["DatabaseBusy", "ImportResult", "Repository", "SchemaError", "StoredTransaction"]
+
+_BUILTIN_ADAPTERS = (CanonicalAdapter, BankAdapter, MPesaAdapter)
 
 
 class DatabaseBusy(RuntimeError):
@@ -74,7 +77,7 @@ def _configuration(adapter, revision, options):
         "default_source": adapter.default_source.identifier if adapter.default_source else None,
         **options,
     }
-    if kind in (CanonicalAdapter, BankAdapter, MPesaAdapter):
+    if kind in _BUILTIN_ADAPTERS:
         normal = adapter.normalization
         zone = normal.timezone
         if isinstance(zone, timezone):
@@ -172,6 +175,10 @@ class Repository:
             allow_extra_columns=allow_extra_columns, max_input_bytes=max_input_bytes,
             max_field_chars=max_field_chars, max_record_bytes=max_record_bytes,
         )
+        if type(adapter) in _BUILTIN_ADAPTERS:
+            # Bind the key and parser to the same settings before reading the stream.
+            adapter = copy(adapter)
+            adapter.columns = dict(adapter.columns)
         configuration = _configuration(adapter, configuration_revision, options)
         if fault is None:
             def fault(stage):

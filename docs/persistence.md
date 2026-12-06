@@ -72,10 +72,26 @@ File identity uses the caller-supplied import namespace, content digest, and
 canonical JSON configuration. The configuration includes an interpretation
 version, adapter type, default transaction source, adapter columns, column
 mapping, separator settings, date format, time zone, mode, and parser
-limits. Custom adapters and non-fixed time zones require an explicit
-`configuration_revision`. Bump it whenever custom settings, adapter
-behavior, or time zone data change. Built-in interpretation changes that
-affect file identity require a format-version bump in the repository.
+limits. For the three built-in adapter classes, the repository copies the
+adapter and its column mapping before reading the stream. After capture,
+the replay key and parser use that private copy, so edits to the caller's
+column mappings or replacements of its normalization and default source
+cannot affect the import. Capture itself is unsynchronized. Concurrent
+reconfiguration during setup, including in-place edits to either column
+mapping, is unsupported. Use a separate adapter per import or synchronize
+setup and configuration updates in the caller. Settings can be changed
+between completed imports.
+
+Adapter subclasses, other custom adapters, and non-fixed time zones require
+an explicit `configuration_revision`. For custom adapters, including
+subclasses of built-ins, the revision must distinguish all changes to
+normalization and other behavior that affect interpretation. For non-fixed
+time zones, it must also distinguish changes to effective time zone rules.
+Keep custom behavior and shared state stable from import setup through
+completion, including state reached through objects the repository copies.
+The repository trusts the revision supplied by the caller. Built-in
+interpretation changes that affect file identity require a format-version
+bump in the repository.
 The same key returns the previous completed or failed result with
 `replayed=True`. Its counts describe the original batch.
 
@@ -96,6 +112,36 @@ accepted variant. Repeats increment the duplicate count. They retain no
 additional row-level observation. The persistence classifier replaces the
 standalone iterator's in-memory index and per-source statistics during
 durable imports.
+
+### Read-only verification of a historical batch
+
+1. Open the historical database via `sqlite3.connect(path.resolve().as_uri()
+   + "?mode=ro", uri=True)`, where `path` is a `pathlib.Path`. Use one
+   read transaction (`BEGIN`) to collect the batch metadata and evidence.
+   Query `import_batches` by batch ID for its namespace, content digest,
+   and configuration JSON. Join `transaction_variants` to
+   `source_identities` on `identity_id = source_identities.id` and filter
+   by the batch ID to collect its recorded variants and CSV locations.
+2. Retrieve the original input bytes for that batch, starting at the
+   original stream position. Open them in binary mode and compute
+   `hashlib.file_digest(stream, "sha256").hexdigest()`. Continue only if
+   the digest matches. Recreate the adapter, time zone rules, revision,
+   and import options from the recorded configuration and the original
+   implementation of any custom behavior.
+3. Re-import those bytes into a separate temporary database, using the
+   recorded namespace and settings. Compare by CSV location and source
+   reference, including exact amount and currency, UTC timestamp,
+   direction, and status. Compare normalized values and locations across
+   databases using those keys because row IDs are local to each database.
+4. To reproduce accepted, duplicate, and conflict outcomes, start the
+   temporary database from a pre-batch backup or reconstruct the preceding
+   imports in commit order. An empty database can reveal normalization
+   differences in recorded variants. Duplicate occurrences have no
+   row-level evidence in the historical database.
+
+An ordinary retry against the historical ledger returns its stored result
+for the same key. Use the separate database for re-imports throughout
+this procedure.
 
 ## Transaction boundaries and counting
 
