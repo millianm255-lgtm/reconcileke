@@ -1,0 +1,3 @@
+source,reference,occurred_at,amount,currency,direction,status
+synthetic.wallet-1,SYN-001,2026-01-02 12:00:00,125.00,KES,inflow,posted
+synthetic.bank-1,"BANK,002",2026-01-03 08:30:00,42.50,USD,outflow,posted

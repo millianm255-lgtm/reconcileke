@@ -2,7 +2,9 @@
 
 ReconcileKE is an open-source financial transaction reconciliation engine for
 Kenyan businesses. Phase 1 provides the domain layer for transactions from
-mobile money, bank statements, and business records.
+mobile money, bank statements, and business records. Phase 2 adds streaming
+CSV ingestion, exact normalization, duplicate and conflict handling, and
+per-source reporting.
 
 ## Installation
 
@@ -20,6 +22,19 @@ Install the test extra and run the local suite with synthetic financial records.
 ```sh
 python -m pip install -e '.[test]'
 python -m pytest
+```
+
+## CSV ingestion
+
+Use the canonical, generic bank, or synthetic M-Pesa-style adapter with an
+explicit date format and timezone. The [ingestion guide](docs/ingestion.md)
+documents the exact schemas, configuration, reporting, and error behavior.
+All [example statements](examples) are synthetic.
+
+Run the reproducible 100,000-row benchmark after installation.
+
+```sh
+python benchmarks/ingestion.py
 ```
 
 ## Financial rules
@@ -120,7 +135,8 @@ runtime. Money handles currency validation and arithmetic. Transaction models
 validate and normalize identity inputs. Duplicate classification compares a
 pair of immutable records without I/O.
 
-Feed parsing, persistence, bulk duplicate indexing, cross-source matching,
-exchange rates, and status transition policies are future work. Source
+CSV ingestion uses an in-memory duplicate index for one input stream.
+Persistence, cross-source matching, exchange rates, and status transition
+policies are future work. Source
 namespaces and upstream reference uniqueness are supplied by the caller.
 The package is distributed under the [MIT License](LICENSE).
