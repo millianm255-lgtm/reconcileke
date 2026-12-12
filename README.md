@@ -72,6 +72,11 @@ plan. It maximizes settled value per currency and reports ambiguity across all
 optimal assignments. See the [split-settlement guide](docs/split-reconciliation.md)
 for usage, processing limits and verification.
 
+Use `Repository.propose_splits(operation_id, policy)` to save the exact result
+and its input snapshot for [paginated inspection](docs/split-proposals.md).
+Even a forced group remains a proposal. Publishing one leaves all transactions
+available to their existing reconciliation lifecycle.
+
 ## Financial rules
 
 | Currency | Fractional places |

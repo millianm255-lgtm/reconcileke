@@ -34,6 +34,18 @@ class SplitLimits:
                 raise ValueError(f"{field.name} must be a positive integer")
 
 
+class _BudgetExceeded(ReconciliationLimitError):
+    """Identify a failed charge without parsing the public error message."""
+
+    def __init__(self, resource, observed):
+        self.resource = resource
+        self.observed = observed
+        super().__init__(f"Split settlement limit exceeded: {resource}")
+
+    def __reduce__(self):
+        return type(self), (self.resource, self.observed), self.__dict__
+
+
 class _Budget:
     def __init__(self, limits: SplitLimits) -> None:
         self.limits = limits
@@ -42,7 +54,7 @@ class _Budget:
     def charge(self, limit: str, units: int = 1) -> None:
         consumed = self.used[limit] + units
         if consumed > getattr(self.limits, limit):
-            raise ReconciliationLimitError(f"Split settlement limit exceeded: {limit}")
+            raise _BudgetExceeded(limit, consumed)
         self.used[limit] = consumed
 
 

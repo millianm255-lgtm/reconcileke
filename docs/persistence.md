@@ -215,7 +215,7 @@ unversioned databases containing existing schema objects and future
 versions, and obtains the writer lock only when applying migrations. Pending
 migration DDL, data changes, and history inserts share one transaction.
 A migration failure rolls them back together. Fresh databases apply
-migrations 1 through 3. Migration 3 retains the original ledger, run and
+migrations 1 through 4. Migration 3 retains the original ledger, run and
 assignment IDs, and all reconciliation evidence. It rebuilds historical
 membership with the same endpoint pairs, backfills both active reservations
 per assignment, and registers all existing reconciliation operation IDs.
@@ -225,7 +225,12 @@ affected foreign keys stay enabled and deferred during the copy.
 Before commit, the migration checks foreign keys, historical membership,
 active ownership, and operation receipts. The runner compares required
 schema SQL exactly and rejects objects explicitly retired by a migration.
-The published migrations 1 and 2 retain their original definitions.
+Migration 4 adds [immutable split proposals](split-proposals.md) and rebuilds
+the operation registry with a third receipt target. The published migrations
+1 through 3 retain their original definitions. Migration 3 validates the
+two-kind registry before migration 4 runs. Migration 4 and current integrity
+checks validate all three kinds and the proposal evidence. No pair receipt,
+assignment, reservation or reversal needs conversion.
 
 | Repository method | Result |
 | --- | --- |

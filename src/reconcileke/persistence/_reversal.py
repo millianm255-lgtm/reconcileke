@@ -113,7 +113,7 @@ def details(db, run_id):
     ]
 
 
-def verify(db, schema_error):
+def verify(db, schema_error, *, proposals=False):
     invalid = db.execute("""
         WITH endpoints(transaction_id, assignment_id) AS (
             SELECT left_id, id FROM reconciliation_assignments
@@ -161,12 +161,20 @@ def verify(db, schema_error):
     """).fetchone()
     if invalid is not None:
         raise schema_error(f"Inconsistent reconciliation lifecycle: {invalid[0]}")
-    invalid = db.execute("""
-        WITH receipts(operation_id, kind, run_id, reversal_id) AS (
-            SELECT operation_id, 'reconciliation', id, NULL FROM reconciliation_runs
+    # Migration 3 still calls this with the original four-column registry.
+    receipts = """
+        SELECT operation_id, 'reconciliation', id, NULL FROM reconciliation_runs
+        UNION ALL
+        SELECT operation_id, 'reversal', NULL, id FROM reconciliation_reversals
+    """
+    if proposals:
+        receipts = f"""
+            SELECT *, NULL FROM ({receipts})
             UNION ALL
-            SELECT operation_id, 'reversal', NULL, id FROM reconciliation_reversals
-        )
+            SELECT operation_id, 'split_proposal', NULL, NULL, id FROM split_proposals
+        """
+    invalid = db.execute(f"""
+        WITH receipts AS ({receipts})
         SELECT 'missing operation' WHERE EXISTS (
             SELECT * FROM receipts EXCEPT SELECT * FROM reconciliation_operations
         )

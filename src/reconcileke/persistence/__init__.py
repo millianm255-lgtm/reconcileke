@@ -24,12 +24,15 @@ from ..transactions import (
     Transaction, TransactionDirection, TransactionFingerprint, TransactionSource, TransactionStatus,
 )
 from ..reconciliation import ReconciliationLimits, ReconciliationPolicy
-from . import _reconciliation, _reversal
+from ..reconciliation.split import SplitLimits
+from . import _proposals, _reconciliation, _reversal, schema
+from ._proposals import SplitProposalLimitError, SplitProposalNotFound, SplitProposalReceipt
 from ._reconciliation import OperationConflict, ReconciliationReceipt, StaleReconciliation
 from ._reversal import AssignmentAlreadyReversed, AssignmentNotFound, ReversalReceipt
 from .schema import SchemaError, migrate
 
 __all__ = [
+    "SplitProposalLimitError", "SplitProposalNotFound", "SplitProposalReceipt",
     "AssignmentAlreadyReversed", "AssignmentNotFound",
     "DatabaseBusy", "ImportResult", "OperationConflict", "ReconciliationReceipt",
     "Repository", "ReversalReceipt", "SchemaError", "StaleReconciliation", "StoredTransaction",
@@ -180,6 +183,32 @@ class Repository:
                 self._db, _verified_transaction, operation_id, policy, limits,
                 fault if fault is not None else _reconciliation._checkpoint,
             )
+
+    def propose_splits(
+        self, operation_id: str, policy: ReconciliationPolicy, *, max_group_size: int = 4,
+        limits: SplitLimits = SplitLimits(), fault: Callable[[str], None] | None = None,
+    ) -> SplitProposalReceipt:
+        """Publish immutable split evidence without claiming any transactions."""
+        with _translate_locks():
+            return _proposals.execute(self._db, _verified_transaction, operation_id, policy, max_group_size,
+                                      limits, fault if fault is not None else _reconciliation._checkpoint, SchemaError)
+
+    def split_proposal_details(self, operation_id: str) -> dict | None:
+        """Inspect the original receipt, configuration and audit, if any."""
+        with _translate_locks():
+            return _proposals.details(self._db, operation_id)
+
+    def split_proposal_inputs(self, operation_id: str, *, after=0, limit=100) -> list[dict]:
+        with _translate_locks():
+            return _proposals.page(self._db, operation_id, "inputs", after, limit)
+
+    def split_proposal_groups(self, operation_id: str, *, after=0, limit=100) -> list[dict]:
+        with _translate_locks():
+            return _proposals.page(self._db, operation_id, "groups", after, limit)
+
+    def split_proposal_members(self, operation_id: str, *, group_id=None, after=0, limit=100) -> list[dict]:
+        with _translate_locks():
+            return _proposals.page(self._db, operation_id, "members", after, limit, group_id)
 
     def reconciliation_details(self, operation_id: str) -> dict | None:
         """Inspect one committed run, its evidence, and its assignment lifecycle."""
@@ -463,8 +492,16 @@ class Repository:
                 """).fetchone()
                 if invalid is not None:
                     raise SchemaError(f"Inconsistent import batch {invalid[0]}")
-                _reconciliation.verify(db, SchemaError)
-                _reversal.verify(db, SchemaError)
+                objects = schema._schema(db)
+                if schema._version(db, objects) != len(schema.MIGRATIONS):
+                    raise SchemaError("Unexpected schema version")
+                try:
+                    schema.verify_reconciliations(db)
+                except sqlite3.OperationalError as exc:
+                    if (exc.sqlite_errorcode & 255) != sqlite3.SQLITE_ERROR:
+                        raise
+                    raise SchemaError("Missing or invalid reconciliation schema") from exc
+                schema._verify(objects, len(schema.MIGRATIONS))
                 orphan = db.execute("""
                     SELECT id FROM source_identities i WHERE NOT EXISTS (
                         SELECT 1 FROM financial_transactions WHERE identity_id = i.id

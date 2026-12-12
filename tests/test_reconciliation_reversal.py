@@ -260,9 +260,9 @@ with Repository(sys.argv[1]) as repo:
     "DELETE FROM reconciliation_active_reservations WHERE transaction_id = 1",
     "UPDATE reconciliation_active_reservations SET assignment_id = assignment_id",
     "INSERT OR REPLACE INTO reconciliation_active_reservations VALUES (1, 1)",
-    "INSERT INTO reconciliation_operations VALUES ('bad', 'reconciliation', NULL, 1)",
-    "INSERT INTO reconciliation_operations VALUES ('original', 'reversal', NULL, 99)",
-    "INSERT OR REPLACE INTO reconciliation_operations VALUES ('original', 'reconciliation', 1, NULL)",
+    "INSERT INTO reconciliation_operations(operation_id,kind,run_id,reversal_id) VALUES ('bad', 'reconciliation', NULL, 1)",
+    "INSERT INTO reconciliation_operations(operation_id,kind,run_id,reversal_id) VALUES ('original', 'reversal', NULL, 99)",
+    "INSERT OR REPLACE INTO reconciliation_operations(operation_id,kind,run_id,reversal_id) VALUES ('original', 'reconciliation', 1, NULL)",
 ])
 def test_sql_rejects_history_and_projection_bypass(tmp_path, statement):
     with Repository(tmp_path / "sql.sqlite") as repo:
@@ -279,10 +279,10 @@ def test_sql_rejects_history_and_projection_bypass(tmp_path, statement):
     "UPDATE reconciliation_reversals SET reason = 'changed'",
     "DELETE FROM reconciliation_reversals",
     "INSERT OR REPLACE INTO reconciliation_reversals SELECT * FROM reconciliation_reversals",
-    "INSERT INTO reconciliation_operations VALUES ('wrong-kind', 'reversal', NULL, 1)",
-    "INSERT INTO reconciliation_operations VALUES ('mismatch', 'reconciliation', 1, NULL)",
-    "INSERT INTO reconciliation_operations VALUES ('orphan', 'reconciliation', 99, NULL)",
-    "INSERT INTO reconciliation_operations VALUES ('orphan', 'reversal', NULL, 99)",
+    "INSERT INTO reconciliation_operations(operation_id,kind,run_id,reversal_id) VALUES ('wrong-kind', 'reversal', NULL, 1)",
+    "INSERT INTO reconciliation_operations(operation_id,kind,run_id,reversal_id) VALUES ('mismatch', 'reconciliation', 1, NULL)",
+    "INSERT INTO reconciliation_operations(operation_id,kind,run_id,reversal_id) VALUES ('orphan', 'reconciliation', 99, NULL)",
+    "INSERT INTO reconciliation_operations(operation_id,kind,run_id,reversal_id) VALUES ('orphan', 'reversal', NULL, 99)",
     "UPDATE transaction_variants SET status = 'reversed' WHERE id = 1",
     "UPDATE import_batches SET status = 'failed' WHERE id = 1",
     """INSERT OR REPLACE INTO import_batches
@@ -496,7 +496,7 @@ def test_exact_schema_on_fresh_init_and_reopen(tmp_path):
     with Repository(path) as repo:
         assert [row[0] for row in repo._db.execute(
             "SELECT version FROM schema_history ORDER BY version"
-        )] == [1, 2, 3]
+        )] == [1, 2, 3, 4]
         repo.verify_integrity()
     with Repository(path) as repo:
         repo.verify_integrity()

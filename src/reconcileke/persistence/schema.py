@@ -4,7 +4,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import _lifecycle_schema, _reconciliation, _reversal
+from . import _lifecycle_schema, _proposal_schema, _reconciliation, _reversal
 from ._reconciliation_schema import OBJECTS as V2_OBJECTS
 
 
@@ -143,11 +143,26 @@ def _verify_lifecycle_upgrade(db):
     _reversal.verify(db, SchemaError)
 
 
+def verify_reconciliations(db):
+    from . import _proposals, _verified_transaction
+
+    _reconciliation.verify(db, SchemaError)
+    _reversal.verify(db, SchemaError, proposals=True)
+    _proposals.verify(db, _verified_transaction, SchemaError)
+
+
+def _verify_proposal_upgrade(db):
+    if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise SchemaError("Proposal migration failed the foreign key check")
+    verify_reconciliations(db)
+
+
 MIGRATIONS = (
     Migration(tuple(V1_OBJECTS.values()), V1_OBJECTS),
     Migration(tuple(V2_OBJECTS.values()), V2_OBJECTS),
     Migration(_lifecycle_schema.STATEMENTS, _lifecycle_schema.OBJECTS,
               _lifecycle_schema.RETIRED, _verify_lifecycle_upgrade),
+    Migration(_proposal_schema.STATEMENTS, _proposal_schema.OBJECTS, validate=_verify_proposal_upgrade),
 )
 
 
