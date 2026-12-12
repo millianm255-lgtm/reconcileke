@@ -17,7 +17,7 @@ class StaleReconciliation(RuntimeError):
 
 
 class OperationConflict(ValueError):
-    """The operation ID already belongs to a different configuration."""
+    """The operation ID already belongs to a different kind or request."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +77,7 @@ def _snapshot(db, policy, limit):
         JOIN import_batches b ON b.id = v.batch_id
         WHERE i.source IN (?, ?) AND v.accepted_id IS NULL AND v.status = 'posted'
             AND b.status = 'completed' AND NOT EXISTS (
-                SELECT 1 FROM reconciliation_participation p WHERE p.transaction_id = v.id
+                SELECT 1 FROM reconciliation_active_reservations p WHERE p.transaction_id = v.id
             )
         ORDER BY v.id LIMIT ?
     """, (policy.left_source.identifier, policy.right_source.identifier, limit)).fetchall()
@@ -91,13 +91,14 @@ def _receipt(row, replayed):
 
 
 def _lookup(db, operation_id, configuration):
+    operation = _operation(db, operation_id, "reconciliation")
+    if operation is None:
+        return None
     row = db.execute("""
         SELECT id, operation_id, configuration, snapshot_digest, snapshot_size,
                objective_score, objective_count, confirmed_count, ambiguous_count
-        FROM reconciliation_runs WHERE operation_id = ?
-    """, (operation_id,)).fetchone()
-    if row is None:
-        return None
+        FROM reconciliation_runs WHERE id = ?
+    """, (operation["run_id"],)).fetchone()
     if row["configuration"] != configuration:
         raise OperationConflict(f"Operation ID {operation_id!r} already has a different configuration")
     return _receipt(row, replayed=True)
@@ -107,10 +108,23 @@ def _checkpoint(stage):
     pass
 
 
-def execute(db, decode, operation_id, policy, limits, fault):
+def _validate_operation_id(operation_id):
     if (not isinstance(operation_id, str) or not operation_id.strip()
             or len(operation_id) > 128 or "\0" in operation_id):
         raise ValueError("operation_id must contain 1 to 128 characters and no NUL")
+
+
+def _operation(db, operation_id, kind):
+    row = db.execute("""
+        SELECT kind, run_id, reversal_id FROM reconciliation_operations WHERE operation_id = ?
+    """, (operation_id,)).fetchone()
+    if row is not None and row["kind"] != kind:
+        raise OperationConflict(f"Operation ID {operation_id!r} already belongs to {row['kind']}")
+    return row
+
+
+def execute(db, decode, operation_id, policy, limits, fault):
+    _validate_operation_id(operation_id)
     if not isinstance(policy, ReconciliationPolicy) or not isinstance(limits, ReconciliationLimits):
         raise TypeError("Expected a ReconciliationPolicy and ReconciliationLimits")
     configuration, policy, limits = _capture_configuration(policy, limits)

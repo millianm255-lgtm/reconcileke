@@ -258,7 +258,7 @@ def test_v1_upgrade_and_empty_replay(tmp_path, monkeypatch):
         assert repo.reconcile("no-inputs", policy()).replayed
         repo.verify_integrity()
     with sqlite3.connect(path) as db:
-        assert db.execute("SELECT version FROM schema_history ORDER BY version").fetchall() == [(1,), (2,)]
+        assert db.execute("SELECT version FROM schema_history ORDER BY version").fetchall() == [(1,), (2,), (3,)]
 
 
 def test_database_enforces_cross_side_reservations(tmp_path):
@@ -724,7 +724,7 @@ def test_concurrent_retries_after_commit_without_acknowledgement(tmp_path, empty
 
 def test_interrupted_v2_migration_rolls_back_and_retries(tmp_path, monkeypatch):
     path = tmp_path / "migrate.sqlite"
-    v1, v2 = schema.MIGRATIONS
+    v1, v2 = schema.MIGRATIONS[:2]
     with monkeypatch.context() as patch:
         patch.setattr(schema, "MIGRATIONS", (v1,))
         with Repository(path) as repo:

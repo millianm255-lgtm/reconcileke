@@ -213,10 +213,19 @@ Migrations are ordered SQL definitions. The runner verifies version history
 and the required schema definitions under a consistent transaction, rejects
 unversioned databases containing existing schema objects and future
 versions, and obtains the writer lock only when applying migrations. Pending
-migration DDL and history inserts share one transaction. A migration failure
-rolls them back together. Schema v1 initializes an empty database. The
-migration test exercises a simulated additive v2 on a populated database.
-Use explicit migrations for changes to stored schema definitions.
+migration DDL, data changes, and history inserts share one transaction.
+A migration failure rolls them back together. Fresh databases apply
+migrations 1 through 3. Migration 3 retains the original ledger, run and
+assignment IDs, and all reconciliation evidence. It rebuilds historical
+membership with the same endpoint pairs, backfills both active reservations
+per assignment, and registers all existing reconciliation operation IDs.
+It copies audit, ambiguity, and alternatives to tables that use their declared
+composite keys directly, closing the hidden-rowid replacement path. The
+affected foreign keys stay enabled and deferred during the copy.
+Before commit, the migration checks foreign keys, historical membership,
+active ownership, and operation receipts. The runner compares required
+schema SQL exactly and rejects objects explicitly retired by a migration.
+The published migrations 1 and 2 retain their original definitions.
 
 | Repository method | Result |
 | --- | --- |
@@ -227,7 +236,7 @@ Use explicit migrations for changes to stored schema definitions.
 | `rejects(batch_id=None, after=0, limit=100)` | Row and fatal diagnostics as dictionaries, without raw CSV payloads |
 | `audit(batch_id=None, after=0, limit=100)` | Batch lifecycle event dictionaries |
 | `totals(currency)` | Gross accepted inflow and outflow Decimal totals, including zero directions and all statuses |
-| `verify_integrity()` | Checks SQLite storage and foreign keys, reconciles batch evidence and audit state, and verifies stored fingerprints |
+| `verify_integrity()` | Checks SQLite storage and foreign keys, batch and run evidence, fingerprints, and reconciliation ownership and receipt consistency |
 
 Pages are ordered by ascending ID. Pass the last ID as the next exclusive
 `after` cursor. The maximum page size is 1,000. `totals` scans accepted
@@ -281,7 +290,8 @@ ID for each intended run and keep it across retries. The receipt contains the ru
 ID, whether it was replayed, the input digest and size, the mathematical
 objective, and the confirmed and ambiguous counts. Use
 `Repository.reconciliation_details(operation_id)` to inspect the stored
-configuration, snapshot, assignments, ambiguity and audit. It returns `None`
+configuration, snapshot, assignments, ambiguity, audit, and assignment
+lifecycle. It returns `None`
 when the operation has no committed run. Score fields in SQLite and details are
 decimal integer strings to preserve values beyond SQLite's signed integer range.
 Receipt scores are Python integers.
@@ -289,7 +299,7 @@ Receipt scores are Python integers.
 ### Assignment and evidence
 
 The input consists of **all accepted, posted variants from completed imports**
-for the policy's two ordered sources, minus variants already reserved by any
+for the policy's two ordered sources, minus variants currently reserved by a
 reconciliation. Configuration includes the matcher version, direction rule,
 timestamp tolerance in integer microseconds, and computation limits. The
 repository captures the settings at entry and uses those values for both
@@ -343,7 +353,9 @@ to evaluate a later ledger state after a successful empty or ambiguous run.
    can continue inspecting the preceding committed snapshot during the write.
 
 Exact input equality detects candidate additions, disappearance through
-cross-feed reservations, and changes to any eligible variant. A new posted
+cross-feed reservations, reappearance after release, and changes to any
+eligible variant. If another run reserves and releases variants before validation
+and restores the exact ordered input rows, validation succeeds. A new posted
 row in either scoped feed can require recomputation even if it turns out to
 have no candidate edge. Imports outside the two sources and additions that
 leave the eligible input unchanged can commit during computation. A plan
@@ -363,22 +375,34 @@ covers the input re-read, ordering and comparison, then the atomic write.
 
 ### Database constraints and retries
 
-Migration 2 preserves the version-1 ledger and import tables. New tables use
-foreign keys to the original variants and to the run. A participation table
-has a **single primary key on transaction ID** across both sides. Deferred
-foreign keys require each assignment to own both reservations at commit. The
-reservation trigger requires that the transaction is an endpoint, accepted,
-posted and from a completed import. Run records require both audit events
-through deferred foreign keys. The terminal event requires the start event
-and checks the stored assignment, ambiguity and representative-optimum
-counts before sealing the run. Reconciliation records are append-only.
-Eligibility guards block SQL updates and replacements that would turn a
-reserved variant into a non-posted or conflicting variant or leave it linked
-to an ineligible import batch. Repository connections enable foreign keys.
-The repository transaction enforces policy eligibility, exact scores,
-mathematical optimality, snapshot provenance and the completeness of the
-solver output. A SQL writer with the ability to fabricate a whole run or
-change schema and connection settings is outside these guarantees.
+In schema v3, immutable participation uses a composite key on transaction and
+assignment IDs. Deferred foreign keys require both historical endpoints of each
+assignment. Inserting each endpoint also reserves it in the active projection,
+whose primary key on transaction ID enforces exclusivity across both sides.
+Reversal removes both active rows owned by the target assignment in the same
+statement that records the reversal. Triggers reject standalone release,
+reservations for reversed assignments, and changes to immutable evidence.
+
+Run records still require the original two audit events through deferred
+foreign keys. The terminal event checks the start event and the stored
+assignment, ambiguity, and representative-optimum counts before sealing the
+run. A shared operation registry binds each operation ID to one kind and its
+matching receipt. Deferred foreign keys reject orphan or mismatched registry
+records, and receipt triggers register each successful operation.
+
+Eligibility guards use historical membership, so even after release they block
+SQL updates and replacements that would make a variant non-posted, conflicting,
+or linked to a non-completed batch. These guards protect eligibility and
+referential integrity. The repository transaction checks policy eligibility,
+scores, mathematical optimality, snapshot provenance, and completeness of
+solver output at publication. `verify_integrity()` independently derives
+membership and expected active ownership from assignments and reversals,
+compares those sets to storage, and checks operation correspondence, target
+validity, provenance, financial fingerprints, and audit and accounting
+consistency. It does not re-run the matcher or reconstruct the original input
+rows. The constraints apply to ordinary SQL with the verified schema and
+foreign keys enabled, as on repository connections. A writer that can change
+the schema or connection protections can bypass them.
 
 | Situation | Outcome |
 | --- | --- |
@@ -391,9 +415,38 @@ change schema and connection settings is outside these guarantees.
 | The database writer slot is unavailable within its wait policy | Raise `DatabaseBusy`. The same ID is safe to retry. |
 
 An operation ID is bound only on successful commit. Stale plans and failures
-before commit leave the ID unbound. The audit records successful runs,
-including empty runs. Rejected or interrupted attempts surface to the caller.
-There is no reservation release, manual confirmation, or reversal API.
+before commit leave the ID unbound. The run audit records successful runs,
+including empty runs.
+
+### Reverse an assignment
+
+Call `Repository.reverse_assignment(operation_id, assignment_id, actor=..., reason=...)`
+with a confirmed assignment ID from the run details. The operation atomically
+records a reversal and releases both endpoints. A later reconciliation with a
+fresh ID can assign either eligible variant again. The original pair,
+confirmed count, audit and matching evidence remain available, and the
+underlying payment and import records are untouched.
+
+The actor and reason are caller-asserted provenance. Each must be a string
+with no NUL and must be nonempty after trimming surrounding whitespace.
+The canonical actor is limited to 128 characters and the reason to 1,024.
+The assignment ID must be a signed 64-bit integer, excluding booleans.
+The immutable `ReversalReceipt` contains the reversal ID, operation ID,
+assignment ID, canonical actor and reason, database-generated UTC
+`occurred_at`, and replay status. Details expose a separate
+`assignment_lifecycle` list with `active` or `reversed` status and reversal
+evidence for each assignment.
+
+| Situation | Outcome |
+| --- | --- |
+| Same reversal ID, target and canonical provenance | Return the original receipt with `replayed=True`, including the original timestamp. Replay performs no writes, even if the variants have since been reassigned. |
+| Same ID with changed target or provenance, or reuse across reconciliation and reversal | Raise `OperationConflict`. Operation IDs retain their original characters, including surrounding whitespace. |
+| Fresh ID targeting an already reversed assignment | Raise `AssignmentAlreadyReversed` and leave the ID unbound. |
+| Assignment has no committed match | Raise `AssignmentNotFound` and leave the ID unbound. |
+| Target ownership is inconsistent | Raise `SchemaError` and leave the ID unbound. |
+| Failure before reversal commit | Keep both reservations and leave the ID unbound. Retry the same request. |
+| Reversal commits before acknowledgement | Retry the same ID to recover the committed receipt. The generated timestamp is excluded from retry identity. |
+| Original reconciliation retried after reversal | Replay the original receipt and its counts. Consult run details for current lifecycle status. |
 
 ### Durable reconciliation benchmark
 

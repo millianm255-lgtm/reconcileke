@@ -24,13 +24,15 @@ from ..transactions import (
     Transaction, TransactionDirection, TransactionFingerprint, TransactionSource, TransactionStatus,
 )
 from ..reconciliation import ReconciliationLimits, ReconciliationPolicy
-from . import _reconciliation
+from . import _reconciliation, _reversal
 from ._reconciliation import OperationConflict, ReconciliationReceipt, StaleReconciliation
+from ._reversal import AssignmentAlreadyReversed, AssignmentNotFound, ReversalReceipt
 from .schema import SchemaError, migrate
 
 __all__ = [
+    "AssignmentAlreadyReversed", "AssignmentNotFound",
     "DatabaseBusy", "ImportResult", "OperationConflict", "ReconciliationReceipt",
-    "Repository", "SchemaError", "StaleReconciliation", "StoredTransaction",
+    "Repository", "ReversalReceipt", "SchemaError", "StaleReconciliation", "StoredTransaction",
 ]
 
 _BUILTIN_ADAPTERS = (CanonicalAdapter, BankAdapter, MPesaAdapter)
@@ -180,7 +182,7 @@ class Repository:
             )
 
     def reconciliation_details(self, operation_id: str) -> dict | None:
-        """Inspect one committed run, including confirmed pairs, ambiguity and audit."""
+        """Inspect one committed run, its evidence, and its assignment lifecycle."""
         db = self._db
         with _translate_locks(), _reconciliation._transaction(db, "BEGIN"):
             run = db.execute(
@@ -200,7 +202,19 @@ class Repository:
                 details[key] = [dict(row) for row in db.execute(
                     f"SELECT * FROM {table} WHERE run_id = ? ORDER BY {order}", (run["id"],),
                 )]
+            details["assignment_lifecycle"] = _reversal.details(db, run["id"])
             return details
+
+    def reverse_assignment(
+        self, operation_id: str, assignment_id: int, *, actor: str, reason: str,
+        fault: Callable[[str], None] | None = None,
+    ) -> ReversalReceipt:
+        """Release both reservations of one assignment and record caller provenance."""
+        with _translate_locks():
+            return _reversal.execute(
+                self._db, operation_id, assignment_id, actor, reason,
+                fault if fault is not None else _reconciliation._checkpoint, SchemaError,
+            )
 
     def import_csv(
         self, stream: BinaryIO, adapter: Adapter, *, namespace: str,
@@ -450,6 +464,7 @@ class Repository:
                 if invalid is not None:
                     raise SchemaError(f"Inconsistent import batch {invalid[0]}")
                 _reconciliation.verify(db, SchemaError)
+                _reversal.verify(db, SchemaError)
                 orphan = db.execute("""
                     SELECT id FROM source_identities i WHERE NOT EXISTS (
                         SELECT 1 FROM financial_transactions WHERE identity_id = i.id

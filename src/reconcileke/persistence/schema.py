@@ -1,8 +1,10 @@
 """Explicit, transactional SQLite schema migrations."""
 
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 
+from . import _lifecycle_schema, _reconciliation, _reversal
 from ._reconciliation_schema import OBJECTS as V2_OBJECTS
 
 
@@ -25,6 +27,8 @@ LOCATION = """
 class Migration:
     statements: tuple[str, ...]
     required_objects: dict[str, str]
+    retired_objects: tuple[str, ...] = ()
+    validate: Callable[[sqlite3.Connection], None] | None = None
 
 
 V1_OBJECTS = {
@@ -132,9 +136,18 @@ V1_OBJECTS = {
         BEGIN SELECT RAISE(ABORT, 'audit events are append-only'); END""",
 }
 
+def _verify_lifecycle_upgrade(db):
+    if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+        raise SchemaError("Lifecycle migration failed the foreign key check")
+    _reconciliation.verify(db, SchemaError)
+    _reversal.verify(db, SchemaError)
+
+
 MIGRATIONS = (
     Migration(tuple(V1_OBJECTS.values()), V1_OBJECTS),
     Migration(tuple(V2_OBJECTS.values()), V2_OBJECTS),
+    Migration(_lifecycle_schema.STATEMENTS, _lifecycle_schema.OBJECTS,
+              _lifecycle_schema.RETIRED, _verify_lifecycle_upgrade),
 )
 
 
@@ -159,10 +172,17 @@ def _version(db, schema):
 
 def _verify(schema, version):
     expected = {"schema_history": HISTORY}
+    retired = set()
     for migration in MIGRATIONS[:version]:
+        for name in migration.retired_objects:
+            expected.pop(name, None)
+            retired.add(name)
         expected.update(migration.required_objects)
+        retired.difference_update(migration.required_objects)
     if any(schema.get(name) != sql for name, sql in expected.items()):
         raise SchemaError("Required schema objects are missing or changed")
+    if retired.intersection(schema):
+        raise SchemaError("Retired schema objects are still present")
 
 
 def migrate(db: sqlite3.Connection) -> None:
@@ -186,6 +206,8 @@ def migrate(db: sqlite3.Connection) -> None:
         for number, migration in enumerate(MIGRATIONS[version:], version + 1):
             for statement in migration.statements:
                 db.execute(statement)
+            if migration.validate is not None:
+                migration.validate(db)
             db.execute("INSERT INTO schema_history(version) VALUES (?)", (number,))
         _verify(_schema(db), len(MIGRATIONS))
         db.commit()
