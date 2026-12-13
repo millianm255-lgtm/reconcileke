@@ -73,21 +73,21 @@ def _lookup(db, operation, configuration, schema_error):
     return _receipt(db, row, True)
 
 
-def _prepare(rows, config, decode, fault):
+def _prepare(rows, config, decode, fault, caps):
     p = config.policy
     transactions = [decode(row)[0] for row in rows]
     # Stop candidate construction at the first unavoidable publication excess.
     limits = config.limits
-    effective = replace(limits, max_candidates=min(limits.max_candidates, CAPS["groups"]),
-                        max_memberships=min(limits.max_memberships, CAPS["members"]))
+    effective = replace(limits, max_candidates=min(limits.max_candidates, caps["groups"]),
+                        max_memberships=min(limits.max_memberships, caps["members"]))
     try:
         result = reconcile_splits((t for t in transactions if t.source == p.left_source),
                                   (t for t in transactions if t.source == p.right_source), p,
                                   max_group_size=config.max_group_size, limits=effective)
     except _BudgetExceeded as exc:
         for name, resource in (("max_candidates", "groups"), ("max_memberships", "members")):
-            if getattr(limits, name) > CAPS[resource] and exc.resource == name:
-                raise SplitProposalLimitError(resource, CAPS[resource], exc.observed) from exc
+            if getattr(limits, name) > caps[resource] and exc.resource == name:
+                raise SplitProposalLimitError(resource, caps[resource], exc.observed) from exc
         raise
     fault("solved")
     return Evidence.project(rows, transactions, result)
@@ -125,7 +125,7 @@ def execute(db, decode, operation, policy, size, limits, fault, schema_error):
         raise ReconciliationLimitError("Split settlement limit exceeded: max_transactions")
     _check("inputs", len(rows))
     fault("snapshot_acquired")
-    data = _prepare(rows, config, decode, fault)
+    data = _prepare(rows, config, decode, fault, CAPS)
     _check("groups", len(data.groups))
     _check("members", len(data.members))
     fault("evidence_prepared")

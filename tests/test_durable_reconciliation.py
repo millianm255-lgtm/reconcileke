@@ -258,7 +258,7 @@ def test_v1_upgrade_and_empty_replay(tmp_path, monkeypatch):
         assert repo.reconcile("no-inputs", policy()).replayed
         repo.verify_integrity()
     with sqlite3.connect(path) as db:
-        assert db.execute("SELECT version FROM schema_history ORDER BY version").fetchall() == [(1,), (2,), (3,), (4,)]
+        assert db.execute("SELECT version FROM schema_history ORDER BY version").fetchall() == [(1,), (2,), (3,), (4,), (5,)]
 
 
 def test_database_enforces_cross_side_reservations(tmp_path):

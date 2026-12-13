@@ -77,6 +77,11 @@ and its input snapshot for [paginated inspection](docs/split-proposals.md).
 Even a forced group remains a proposal. Publishing one leaves all transactions
 available to their existing reconciliation lifecycle.
 
+Use [split confirmation and reversal](docs/split-confirmation.md) to confirm
+all forced groups of an exact stored proposal atomically. Pair assignments
+and split settlements share one reservation per transaction. Each settlement
+can later be reversed as a whole.
+
 ## Financial rules
 
 | Currency | Fractional places |

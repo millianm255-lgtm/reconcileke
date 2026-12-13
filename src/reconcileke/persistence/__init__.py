@@ -30,8 +30,15 @@ from ._proposals import SplitProposalLimitError, SplitProposalNotFound, SplitPro
 from ._reconciliation import OperationConflict, ReconciliationReceipt, StaleReconciliation
 from ._reversal import AssignmentAlreadyReversed, AssignmentNotFound, ReversalReceipt
 from .schema import SchemaError, migrate
+from . import _settlements
+from ._settlements import (
+    SettlementAlreadyReversed, SplitConfirmationNotFound, SplitConfirmationReceipt, SplitEvidenceMismatch,
+    SplitReversalReceipt, SplitSettlementNotFound, UnsupportedSplitSemantics,
+)
 
 __all__ = [
+    "SettlementAlreadyReversed", "SplitConfirmationNotFound", "SplitConfirmationReceipt", "SplitEvidenceMismatch",
+    "SplitReversalReceipt", "SplitSettlementNotFound", "UnsupportedSplitSemantics",
     "SplitProposalLimitError", "SplitProposalNotFound", "SplitProposalReceipt",
     "AssignmentAlreadyReversed", "AssignmentNotFound",
     "DatabaseBusy", "ImportResult", "OperationConflict", "ReconciliationReceipt",
@@ -192,6 +199,35 @@ class Repository:
         with _translate_locks():
             return _proposals.execute(self._db, _verified_transaction, operation_id, policy, max_group_size,
                                       limits, fault if fault is not None else _reconciliation._checkpoint, SchemaError)
+
+    def confirm_split_proposal(self, operation_id: str, proposal_operation_id: str, *,
+                               actor: str, reason: str) -> SplitConfirmationReceipt:
+        """Reproduce a sealed proposal and acquire all its forced settlements atomically."""
+        with _translate_locks():
+            return _settlements.confirm(self._db, _verified_transaction, operation_id, proposal_operation_id,
+                                        actor, reason)
+
+    def reverse_split_settlement(self, operation_id: str, settlement_id: int, *,
+                                 actor: str, reason: str) -> SplitReversalReceipt:
+        """Release every member of one confirmed settlement."""
+        with _translate_locks():
+            return _settlements.reverse(self._db, operation_id, settlement_id, actor, reason)
+
+    def split_confirmation_details(self, operation_id: str) -> dict | None:
+        with _translate_locks(), _reconciliation._transaction(self._db, "BEGIN"):
+            return _settlements.confirmation_details(self._db, operation_id)
+
+    def split_confirmation_settlements(self, operation_id: str, *, after=0, limit=100) -> list[dict]:
+        with _translate_locks(), _reconciliation._transaction(self._db, "BEGIN"):
+            return _settlements.settlements(self._db, operation_id, after, limit)
+
+    def split_settlement_details(self, settlement_id: int) -> dict | None:
+        with _translate_locks(), _reconciliation._transaction(self._db, "BEGIN"):
+            return _settlements.settlement_details(self._db, settlement_id)
+
+    def split_settlement_members(self, settlement_id: int, *, after=0, limit=100) -> list[dict]:
+        with _translate_locks(), _reconciliation._transaction(self._db, "BEGIN"):
+            return _settlements.members(self._db, settlement_id, after, limit)
 
     def split_proposal_details(self, operation_id: str) -> dict | None:
         """Inspect the original receipt, configuration and audit, if any."""
@@ -496,7 +532,7 @@ class Repository:
                 if schema._version(db, objects) != len(schema.MIGRATIONS):
                     raise SchemaError("Unexpected schema version")
                 try:
-                    schema.verify_reconciliations(db)
+                    schema.verify_reconciliations_v5(db)
                 except sqlite3.OperationalError as exc:
                     if (exc.sqlite_errorcode & 255) != sqlite3.SQLITE_ERROR:
                         raise

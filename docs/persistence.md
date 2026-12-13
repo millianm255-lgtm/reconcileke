@@ -215,7 +215,7 @@ unversioned databases containing existing schema objects and future
 versions, and obtains the writer lock only when applying migrations. Pending
 migration DDL, data changes, and history inserts share one transaction.
 A migration failure rolls them back together. Fresh databases apply
-migrations 1 through 4. Migration 3 retains the original ledger, run and
+migrations 1 through 5. Migration 3 retains the original ledger, run and
 assignment IDs, and all reconciliation evidence. It rebuilds historical
 membership with the same endpoint pairs, backfills both active reservations
 per assignment, and registers all existing reconciliation operation IDs.
@@ -227,10 +227,16 @@ active ownership, and operation receipts. The runner compares required
 schema SQL exactly and rejects objects explicitly retired by a migration.
 Migration 4 adds [immutable split proposals](split-proposals.md) and rebuilds
 the operation registry with a third receipt target. The published migrations
-1 through 3 retain their original definitions. Migration 3 validates the
-two-kind registry before migration 4 runs. Migration 4 and current integrity
-checks validate all three kinds and the proposal evidence. No pair receipt,
-assignment, reservation or reversal needs conversion.
+1 through 4 retain their original definitions. Migration 3 validates the
+two-kind registry before migration 4 runs. Migration 4 validates the
+three-kind registry and proposal evidence before migration 5 runs.
+
+Migration 5 adds [split confirmation and reversal](split-confirmation.md).
+It copies only existing active reservations into the pair branch of the
+shared projection. All prior receipt mappings survive in the five-kind
+registry. Prior assignment, reversal, proposal and evidence rows retain
+their IDs and values. Current integrity checks reconstruct ownership across
+both histories.
 
 | Repository method | Result |
 | --- | --- |
@@ -305,7 +311,7 @@ Receipt scores are Python integers.
 
 The input consists of **all accepted, posted variants from completed imports**
 for the policy's two ordered sources, minus variants currently reserved by a
-reconciliation. Configuration includes the matcher version, direction rule,
+pair assignment or split settlement. Configuration includes the matcher version, direction rule,
 timestamp tolerance in integer microseconds, and computation limits. The
 repository captures the settings at entry and uses those values for both
 the computation and canonical JSON operation identity. Financial identity is the existing
@@ -380,10 +386,11 @@ covers the input re-read, ordering and comparison, then the atomic write.
 
 ### Database constraints and retries
 
-In schema v3, immutable participation uses a composite key on transaction and
+Since schema v3, immutable participation uses a composite key on transaction and
 assignment IDs. Deferred foreign keys require both historical endpoints of each
 assignment. Inserting each endpoint also reserves it in the active projection,
-whose primary key on transaction ID enforces exclusivity across both sides.
+whose primary key on transaction ID enforces exclusivity across both sides
+and, since schema v5, across pair and split ownership.
 Reversal removes both active rows owned by the target assignment in the same
 statement that records the reversal. Triggers reject standalone release,
 reservations for reversed assignments, and changes to immutable evidence.
@@ -401,7 +408,8 @@ or linked to a non-completed batch. These guards protect eligibility and
 referential integrity. The repository transaction checks policy eligibility,
 scores, mathematical optimality, snapshot provenance, and completeness of
 solver output at publication. `verify_integrity()` independently derives
-membership and expected active ownership from assignments and reversals,
+membership and expected active ownership from pair endpoints, forced
+proposal groups referenced by confirmations, and both reversal histories,
 compares those sets to storage, and checks operation correspondence, target
 validity, provenance, financial fingerprints, and audit and accounting
 consistency. It does not re-run the matcher or reconstruct the original input

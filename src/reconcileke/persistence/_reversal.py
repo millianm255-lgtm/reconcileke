@@ -113,17 +113,28 @@ def details(db, run_id):
     ]
 
 
-def verify(db, schema_error, *, proposals=False):
-    invalid = db.execute("""
+def verify(db, schema_error, *, proposals=False, settlements=False):
+    # Stage 3/4 have two-column ownership. Only stage 5 adds a typed split branch.
+    split_owners = """
+        UNION ALL
+        SELECT i.variant_id,NULL,s.id FROM split_confirmations c
+        JOIN split_proposal_groups g ON g.proposal_id=c.proposal_id AND g.forced_in_every_optimum
+        JOIN split_settlements s ON s.confirmation_id=c.id AND s.group_id=g.group_id
+        JOIN split_proposal_members m ON m.proposal_id=g.proposal_id AND m.group_id=g.group_id
+        JOIN split_proposal_inputs i ON i.proposal_id=m.proposal_id AND i.input_id=m.input_id
+        WHERE NOT EXISTS(SELECT 1 FROM split_settlement_reversals r WHERE r.settlement_id=s.id)
+    """ if settlements else ""
+    invalid = db.execute(f"""
         WITH endpoints(transaction_id, assignment_id) AS (
             SELECT left_id, id FROM reconciliation_assignments
             UNION ALL
             SELECT right_id, id FROM reconciliation_assignments
         ), expected_active AS (
-            SELECT e.transaction_id, e.assignment_id FROM endpoints e
+            SELECT e.transaction_id, e.assignment_id {", NULL" if settlements else ""} FROM endpoints e
             WHERE NOT EXISTS (
                 SELECT 1 FROM reconciliation_reversals r WHERE r.assignment_id = e.assignment_id
             )
+            {split_owners}
         )
         SELECT 'missing historical membership' WHERE EXISTS (
             SELECT * FROM endpoints EXCEPT SELECT * FROM reconciliation_participation
@@ -133,16 +144,16 @@ def verify(db, schema_error, *, proposals=False):
             SELECT * FROM reconciliation_participation EXCEPT SELECT * FROM endpoints
         )
         UNION ALL
+        SELECT 'multiple active owners' WHERE EXISTS (
+            SELECT transaction_id FROM expected_active GROUP BY transaction_id HAVING count(*) > 1
+        )
+        UNION ALL
         SELECT 'missing active reservation' WHERE EXISTS (
             SELECT * FROM expected_active EXCEPT SELECT * FROM reconciliation_active_reservations
         )
         UNION ALL
         SELECT 'extra active reservation' WHERE EXISTS (
             SELECT * FROM reconciliation_active_reservations EXCEPT SELECT * FROM expected_active
-        )
-        UNION ALL
-        SELECT 'multiple active owners' WHERE EXISTS (
-            SELECT transaction_id FROM expected_active GROUP BY transaction_id HAVING count(*) > 1
         )
         UNION ALL
         SELECT 'invalid reversal target' WHERE EXISTS (
@@ -172,6 +183,14 @@ def verify(db, schema_error, *, proposals=False):
             SELECT *, NULL FROM ({receipts})
             UNION ALL
             SELECT operation_id, 'split_proposal', NULL, NULL, id FROM split_proposals
+        """
+    if settlements:
+        receipts = f"""
+            SELECT *,NULL,NULL FROM ({receipts})
+            UNION ALL
+            SELECT operation_id,'split_confirmation',NULL,NULL,NULL,id,NULL FROM split_confirmations
+            UNION ALL
+            SELECT operation_id,'split_reversal',NULL,NULL,NULL,NULL,id FROM split_settlement_reversals
         """
     invalid = db.execute(f"""
         WITH receipts AS ({receipts})

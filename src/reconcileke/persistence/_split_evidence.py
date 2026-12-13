@@ -171,15 +171,25 @@ class Evidence:
         return cls(inputs, decisions, groups, members, objectives)
 
     @classmethod
-    def read(cls, db, pid):
+    def read(cls, db, pid, check=None):
         collections = {}
+        size = 0
         for name, record in RECORDS.items():
             rows = db.execute(f"SELECT {','.join(record._fields)} FROM split_proposal_{name} "
                               f"WHERE proposal_id=? ORDER BY {record._fields[0]}", (pid,))
-            if record in (Decision, Group):
-                collections[name] = [record(*row[:-3], *map(bool, row[-3:])) for row in rows]
-            else:
-                collections[name] = [record(*row) for row in rows]
+            items = collections[name] = []
+            for row in rows:
+                if record in (Decision, Group):
+                    if check and any(bit not in (0, 1) for bit in row[-3:]):
+                        raise ValueError("Invalid evidence flag")
+                    item = record(*row[:-3], *map(bool, row[-3:]))
+                else:
+                    item = record(*row)
+                if check:
+                    check("inputs" if name in ("decisions", "objectives") else name, len(items) + 1)
+                    size += len((encode((name[:-1], *item)) + "\n").encode())
+                    check("evidence_bytes", size)
+                items.append(item)
         return cls(**collections)
 
     def summary(self, config, check_size=None):

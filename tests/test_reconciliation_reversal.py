@@ -259,7 +259,7 @@ with Repository(sys.argv[1]) as repo:
     "INSERT OR REPLACE INTO reconciliation_participation VALUES (1, 1)",
     "DELETE FROM reconciliation_active_reservations WHERE transaction_id = 1",
     "UPDATE reconciliation_active_reservations SET assignment_id = assignment_id",
-    "INSERT OR REPLACE INTO reconciliation_active_reservations VALUES (1, 1)",
+    "INSERT OR REPLACE INTO reconciliation_active_reservations(transaction_id,assignment_id) VALUES (1, 1)",
     "INSERT INTO reconciliation_operations(operation_id,kind,run_id,reversal_id) VALUES ('bad', 'reconciliation', NULL, 1)",
     "INSERT INTO reconciliation_operations(operation_id,kind,run_id,reversal_id) VALUES ('original', 'reversal', NULL, 99)",
     "INSERT OR REPLACE INTO reconciliation_operations(operation_id,kind,run_id,reversal_id) VALUES ('original', 'reconciliation', 1, NULL)",
@@ -274,8 +274,8 @@ def test_sql_rejects_history_and_projection_bypass(tmp_path, statement):
 
 
 @pytest.mark.parametrize("statement", [
-    "INSERT INTO reconciliation_active_reservations VALUES (1, 1)",
-    "INSERT OR IGNORE INTO reconciliation_active_reservations VALUES (1, 1)",
+    "INSERT INTO reconciliation_active_reservations(transaction_id,assignment_id) VALUES (1, 1)",
+    "INSERT OR IGNORE INTO reconciliation_active_reservations(transaction_id,assignment_id) VALUES (1, 1)",
     "UPDATE reconciliation_reversals SET reason = 'changed'",
     "DELETE FROM reconciliation_reversals",
     "INSERT OR REPLACE INTO reconciliation_reversals SELECT * FROM reconciliation_reversals",
@@ -496,7 +496,7 @@ def test_exact_schema_on_fresh_init_and_reopen(tmp_path):
     with Repository(path) as repo:
         assert [row[0] for row in repo._db.execute(
             "SELECT version FROM schema_history ORDER BY version"
-        )] == [1, 2, 3, 4]
+        )] == [1, 2, 3, 4, 5]
         repo.verify_integrity()
     with Repository(path) as repo:
         repo.verify_integrity()

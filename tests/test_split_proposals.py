@@ -425,7 +425,7 @@ def test_sql_guards(tmp_path):
         for values in ("'other','split_proposal',NULL,NULL,1", "'p','reconciliation',1,NULL,NULL",
                        "'bad','split_proposal',NULL,1,1"):
             with pytest.raises(sqlite3.IntegrityError):
-                db.execute(f"INSERT OR REPLACE INTO reconciliation_operations VALUES ({values})")
+                db.execute(f"INSERT OR REPLACE INTO reconciliation_operations(operation_id,kind,run_id,reversal_id,proposal_id) VALUES ({values})")
         repo.verify_integrity()
 
 
@@ -503,7 +503,8 @@ def test_v3_atomic_upgrade(tmp_path, monkeypatch):
         assert repo.propose_splits("new", policy()).snapshot_size == 1
         assert persisted_evidence(repo._db) == records
         for table in lifecycle[:2]:
-            assert [tuple(r) for r in repo._db.execute(f"SELECT * FROM {table} ORDER BY 1")] == old[table]
+            fields = "transaction_id,assignment_id" if table == lifecycle[0] else "*"
+            assert [tuple(r) for r in repo._db.execute(f"SELECT {fields} FROM {table} ORDER BY 1")] == old[table]
         repo.verify_integrity()
 
 

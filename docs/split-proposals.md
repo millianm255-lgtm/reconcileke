@@ -5,6 +5,9 @@ publishes the complete [split optimizer](split-reconciliation.md) result
 atomically. A proposal records what the optimizer found at publication time.
 Even a forced group creates no reservation. Later proposals may overlap it,
 and ordinary pair reconciliation can still reserve those transactions.
+[Confirming the proposal](split-confirmation.md) is a separate operation
+that requires complete current input equality and reproduces the historical
+result before reserving all forced groups.
 
 ```python
 from datetime import timedelta
@@ -50,14 +53,14 @@ membership ordinals. Pages accept 1–1,000 records, nonnegative signed
 64-bit cursors and positive signed 64-bit group IDs. Booleans are invalid.
 
 An operation ID must be nonblank, at most 128 characters, with no NUL.
-Surrounding spaces are significant. The namespace is shared with pair runs
-and reversals. The same ID and captured configuration recover the original
+Surrounding spaces are significant. The namespace is shared with pair runs,
+split confirmations and both kinds of reversal. The same ID and captured configuration recover the original
 receipt with `replayed=True`, even after a ledger change or a lost
 acknowledgement. Reuse across kinds or with different settings raises
 `OperationConflict`. Use a new ID to calculate a fresh proposal.
 
 The read transaction checks identity before reading posted, accepted rows
-from completed batches in the two feeds, excluding active pair reservations.
+from completed batches in the two feeds, excluding active pair and split reservations.
 Decoding, optimization, projection into bounded collections, validation and
 incremental hashing occur outside the writer transaction. After
 `BEGIN IMMEDIATE`, the repository checks identity again, then compares every
